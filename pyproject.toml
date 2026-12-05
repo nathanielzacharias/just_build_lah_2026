@@ -1,21 +1,28 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "just-build-lah-2026"
 version = "0.1.0"
-description = "Just Build Lah 2026 Python project."
+description = "Browser-based ProPlus .dat parser and BSIM-BULK 107.2+ parameter extraction demo."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
-dependencies = []
+license = "MIT"
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.13",
+    "pandas>=2.2",
+    "plotly>=5.22",
+    "streamlit>=1.36",
+]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
     "ruff>=0.4",
     "mypy>=1.10",
+    "pandas-stubs>=2.2",
 ]
 
 [project.scripts]
@@ -56,3 +63,7 @@ python_version = "3.11"
 strict = true
 warn_unused_configs = true
 mypy_path = "src"
+
+[[tool.mypy.overrides]]
+module = ["scipy.*", "plotly.*", "streamlit.*"]
+ignore_missing_imports = true

@@ -1,59 +1,48 @@
 # Just Build Lah 2026
 
-A Python 3.11+ project structured for clean, Pythonic development and agentic coding workflows.
+Browser-based Python 3.11+ application for parsing ProPlus semiconductor parameter analyzer `.dat` files, running automated nonlinear regression parameter extraction, and generating BSIM-BULK (Berkeley v107.2+) SPICE modelcards. Deployed on Google Cloud Run.
 
-## Getting Started
+## Architecture
 
-### Prerequisites
+`ProPlus .dat -> io/proplus_parser.py -> extraction/pipeline.py (SciPy TRF) <-> model/bsim_bulk.py -> web/app.py (Streamlit + Plotly) -> .model download`
 
-- Python 3.11 or higher
+## Layout
 
-### Setup
+```text
+just_build_lah_2026/
+  .agents/
+    rules/ python-style.md bsim-bulk.md
+    skills/dev-workflow/ SKILL.md
+  .github/workflows/ ci.yml
+  src/just_build_lah_2026/
+    io/ proplus_parser.py
+    model/ bsim_bulk.py
+    extraction/ pipeline.py
+    web/ app.py
+  tests/ test_main.py test_extraction.py
+  Dockerfile .dockerignore pyproject.toml AGENTS.md GEMINI.md
+```
 
-```bash
+## Local Setup & QA
+
+```powershell
 python -m venv .venv
-# On Windows (PowerShell):
 .\.venv\Scripts\Activate.ps1
-# On macOS / Linux:
-# source .venv/bin/activate
-
 pip install -e ".[dev]"
-```
 
-### Run
-
-```bash
-python -m just_build_lah_2026.main
-```
-
-### Quality Checks
-
-```bash
 ruff check .
 ruff format --check .
 mypy src tests
 pytest
 ```
 
-## Project Structure
+## Deploy to Google Cloud Run (No Local Docker Required)
 
-```text
-just_build_lah_2026/
-├── .agents/              # Antigravity agent rules and skills
-├── .github/workflows/    # GitHub Actions CI
-├── src/
-│   └── just_build_lah_2026/
-│       ├── __init__.py
-│       └── main.py
-├── tests/
-│   ├── __init__.py
-│   └── test_main.py
-├── AGENTS.md             # Primary instructions for AI coding agents
-├── GEMINI.md             # Antigravity root rules pointer
-├── pyproject.toml        # Project metadata, dependencies, and tool config
-└── README.md
+Cloud Run builds directly from `Dockerfile` via Cloud Build:
+
+```powershell
+gcloud run deploy bsim-bulk-extractor `
+  --source . `
+  --region asia-southeast1 `
+  --allow-unauthenticated
 ```
-
-## Agentic Workflow
-
-This repository includes `AGENTS.md`, `GEMINI.md`, and `.agents/` configurations so AI coding agents automatically follow Pythonic conventions, Google-style docstrings, type safety, and test-driven verification.
