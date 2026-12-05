@@ -323,17 +323,22 @@ def _run_extraction(
     bounds: dict[str, tuple[float, float]],
 ) -> ExtractionResult:
     """Invoke the 2-step IdVg-linear extractor or return a clear fallback result."""
-    extractor: Callable[..., ExtractionResult] | None = _try_import_attr(
+    extractor: Callable[..., Any] | None = _try_import_attr(
         "just_build_lah_2026.extraction.idvg_linear",
         "extract_idvg_linear",
     )
     if callable(extractor):
-        return extractor(
+        raw_result = extractor(
             sweep=sweep,
             initial_card=initial_card,
             evaluator=evaluator,
             bounds=bounds,
         )
+        if isinstance(raw_result, ExtractionResult):
+            return raw_result
+        final_res = getattr(raw_result, "final_result", None)
+        if isinstance(final_res, ExtractionResult):
+            return final_res
     return ExtractionResult(
         modelcard=initial_card.clone(),
         rms_rel_error_pct=0.0,
