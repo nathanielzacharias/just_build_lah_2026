@@ -1,9 +1,8 @@
-# Antigravity Agent Rules
+# Antigravity Root Rules
 
-Follow all coding, documentation, and verification standards defined in [AGENTS.md](./AGENTS.md).
+Source of truth: [AGENTS.md](./AGENTS.md) and [docs/CHECKPOINT.md](./docs/CHECKPOINT.md).
+Workflow skill: `.agents/skills/dev-workflow/SKILL.md`.
+Domain rules: `.agents/rules/bsim-bulk.md`, `.agents/rules/python-style.md`.
 
-## Agentic Workflow Expectations
-
-- **Read before editing**: Locate relevant modules and tests first; avoid blind edits.
-- **Verify locally**: Always run `ruff check .`, `ruff format --check .`, `mypy src tests`, and `pytest` after making changes.
-- **Use workspace skills**: Refer to `.agents/skills/dev-workflow/SKILL.md` for the standard feature/fix workflow.
+- Read target modules and tests before editing.
+- Run `ruff check .`, `ruff format --check .`, `mypy src tests`, and `pytest` after every change.

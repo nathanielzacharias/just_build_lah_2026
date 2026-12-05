@@ -1,33 +1,31 @@
 # AI Coding Agent Instructions
 
-This repository is a **Python 3.11+** project. All code, tests, and tooling must follow Pythonic best practices, clean architecture, and thorough documentation.
+project: just_build_lah_2026
+runtime: Python 3.11+ (src/ layout, pyproject.toml)
+domain: 5V EDFET NMOS parameter extraction for BSIM-BULK v107.2+ (SPICE LEVEL=70)
+checkpoint: docs/CHECKPOINT.md
 
-## Core Principles
+## Code & Style Standards
 
-1. **Language & Layout**:
-   - Write all source code in Python 3.11+ inside `src/just_build_lah_2026/`.
-   - Place all tests in `tests/` mirroring the `src/` module structure.
-   - Manage dependencies, metadata, and tool configuration in `pyproject.toml`.
+- Write idiomatic Python 3.11+: comprehensions, `pathlib.Path`, `dataclasses`, context managers, EAFP, shallow nesting with early returns.
+- Enforce strict typing (`mypy --strict`, `from __future__ import annotations`, `numpy.typing.NDArray[np.float64]`).
+- Write Google-style docstrings on every module, class, and public function (`Args:`, `Returns:`, `Raises:`).
+- Write inline comments only for non-obvious *why* (device physics invariants, numerical guards, SPICE unit conversions).
 
-2. **Pythonic Style**:
-   - Prefer idiomatic Python: comprehensions, generator expressions, `pathlib.Path`, `dataclasses`, context managers (`with`), `enumerate`/`zip`, and EAFP (`try`/`except`) over verbose boilerplate.
-   - Keep functions small, single-purpose, and shallowly nested using early returns.
-   - Avoid unnecessary wrapper classes when a module-level function or `dataclass` is cleaner.
-   - Add complete type annotations (`from __future__ import annotations` when helpful) on all functions, methods, and public variables.
+## Domain Architecture
 
-3. **Docstrings & Comments**:
-   - Write **Google-style docstrings** for every module, class, and public function/method (including `Args:`, `Returns:`, and `Raises:` where applicable).
-   - Write concise inline comments to explain **why** a non-obvious decision, invariant, or workaround exists—never restate *what* the code already says.
-   - Preserve existing unrelated comments and docstrings when editing files.
+- **Input**: ProPlus `.dat` (single-die, multi-die, or multi-file) -> per-bias wafer median + die spread.
+- **Extraction (IdVg-lin)**: 2-step bounded TRF (`scipy.optimize.least_squares`):
+  1. `VTH0`, `NFACTOR` pre-fit (subthreshold / `gm`-max).
+  2. Mobility (`U0`, `UA`, `UB`, `UC`) + resistance (`RDSW`, `PRWG`, `PRWB`) fit (strong inversion).
+- **Backends**: Dual evaluators behind `ModelEvaluator` protocol — `OpenVAF + ngspice (>= 40)` (pre-compiled `.osdi` in Cloud Run `Dockerfile`, runtime auto-detect) and analytical `Python surrogate`.
+- **UI**: Streamlit + Plotly (`Id-Vg` lin/log, `gm-Vg`, `Id-Vd`, `%` residuals, backend toggle, editable bounds, `.model` download).
 
-4. **Testing & Verification**:
-   - Write `pytest` unit tests for every new feature or bug fix.
-   - Before finishing any task, run and pass all quality checks:
-     - `ruff check .`
-     - `ruff format --check .`
-     - `mypy src tests`
-     - `pytest`
+## Quality Gates (Mandatory Before Commit)
 
-5. **Git Hygiene**:
-   - Keep commits focused and descriptive.
-   - Never commit `.venv/`, `__pycache__/`, `.env`, or tool caches.
+1. `ruff check .`
+2. `ruff format --check .`
+3. `mypy src tests`
+4. `pytest`
+
+Never commit `.venv/`, caches, `.env`, or secrets.
