@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 import streamlit as st
+import streamlit.components.v1 as components
 
 from just_build_lah_2026.contracts import (
     DEFAULT_PARAM_BOUNDS,
@@ -17,6 +18,11 @@ from just_build_lah_2026.contracts import (
     FloatArray,
     ModelEvaluator,
     WaferDataset,
+)
+from just_build_lah_2026.data.hv_flavours import (
+    HV_FLAVOURS,
+    get_flavour_initial_card,
+    synthesize_hv_flavour_suite,
 )
 from just_build_lah_2026.extraction.multi_stage import (
     OBJECTIVE_FORMULAS,
@@ -407,60 +413,110 @@ def _render_plot_tabs(
         )
 
 
-def _render_extraction_controls() -> tuple[list[str], int, ObjectiveName]:
-    """Render sidebar stage toggles, iteration cap (1..3), and objective selector."""
-    st.sidebar.subheader("Iterative Extraction Settings")
-    stages: list[str] = []
-    if st.sidebar.checkbox("Stage 1: IdVg-linear (VTH0/NFACTOR + Mobility/RDSW)", value=True):
-        stages.append("idvg_lin")
-    if st.sidebar.checkbox("Stage 2: gm-Vgs polish (UA/UB/RDSW/PRWG)", value=True):
-        stages.append("gm_vgs")
-    if st.sidebar.checkbox("Stage 3: Id-Vd saturation (VSAT/PCLM/ETA0)", value=True):
-        stages.append("idvd")
-    max_iters = int(st.sidebar.slider("Max Iterations (n)", min_value=1, max_value=3, value=2))
-
-    obj_keys: list[ObjectiveName] = ["floored_relative", "log10_decade", "hybrid_log_gm"]
-    objective = st.sidebar.selectbox(
-        "Fitting Objective Equation",
-        options=obj_keys,
-        format_func=lambda k: OBJECTIVE_FORMULAS[k][0],
+def _inject_fit_hotkey() -> None:
+    """Bind Shift+Enter (cross-platform, non-clashing) to click the primary Run Fitting button."""
+    components.html(
+        """
+        <script>
+        (function() {
+            const doc = window.parent.document;
+            if (doc.__bsimFitHotkeyBound) return;
+            doc.__bsimFitHotkeyBound = true;
+            doc.addEventListener("keydown", function(e) {
+                if (e.shiftKey && e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                    const tag = (e.target && e.target.tagName)
+                        ? e.target.tagName.toUpperCase() : "";
+                    if (tag === "INPUT" || tag === "TEXTAREA") return;
+                    const btns = Array.from(doc.querySelectorAll("button"));
+                    const fitBtn = btns.find(
+                        b => b.innerText && b.innerText.includes("Run Fitting")
+                    );
+                    if (fitBtn) {
+                        e.preventDefault();
+                        fitBtn.click();
+                    }
+                }
+            });
+        })();
+        </script>
+        """,
+        height=0,
     )
-    return stages, max_iters, objective
 
 
-def render_app() -> None:
-    """Render the 5V EDFET BSIM-BULK 107.2+ parameter extraction dashboard."""
-    st.set_page_config(page_title="5V EDFET BSIM-BULK 107.2+ Extractor", layout="wide")
-    st.title("5V EDFET BSIM-BULK 107.2+ Parameter Extraction")
-    st.caption(
-        "Multi-die ProPlus `.dat` wafer median -> Iterative multi-stage TRF extraction (n<=3) -> "
-        "SPICE `.model` / `.lib` export. Click any Plotly legend item to toggle traces."
-    )
-
-    st.sidebar.header("Data & Backend Controls")
+def _render_sidebar_settings() -> tuple[list[Any], list[str], int, dict[str, tuple[float, float]]]:
+    """Render lean sidebar: ProPlus .dat upload, stage toggles, iteration cap, and bounds."""
+    st.sidebar.header("Data & Extraction Config")
     uploaded_files = st.sidebar.file_uploader(
         "Upload ProPlus .dat file(s)",
         type=["dat", "txt", "csv"],
         accept_multiple_files=True,
     )
+    st.sidebar.subheader("Extraction Stages")
+    stages: list[str] = []
+    if st.sidebar.checkbox("Stage 1: IdVg-lin (VTH0/NFACTOR + Mobility/RDSW)", value=True):
+        stages.append("idvg_lin")
+    if st.sidebar.checkbox("Stage 2: gm-Vgs polish (UA/UB/RDSW/PRWG)", value=True):
+        stages.append("gm_vgs")
+    if st.sidebar.checkbox("Stage 3: Id-Vd sat (VSAT/PCLM/ETA0)", value=True):
+        stages.append("idvd")
+    max_iters = int(st.sidebar.slider("Max Iterations (n)", min_value=1, max_value=3, value=2))
+    bounds = _render_bounds_editor()
+    return list(uploaded_files or []), stages, max_iters, bounds
 
-    ngspice_ready = _check_ngspice_available()
+
+def _render_top_bar(
+    ngspice_ready: bool,
+) -> tuple[str, bool, ObjectiveName, bool]:
+    """Render top control bar: HV device flavour, backend, objective, and Run Fitting button."""
+    c_dev, c_eng, c_obj, c_btn = st.columns([2.2, 1.6, 2.2, 1.4])
+    flavour_keys = list(HV_FLAVOURS.keys())
+    flavour_key = c_dev.selectbox(
+        "Power PDK HV Flavour",
+        options=flavour_keys,
+        format_func=lambda k: HV_FLAVOURS[k].label,
+    )
     backend_options = ["Python Surrogate", "OpenVAF + ngspice (OSDI)"]
-    backend_choice = st.sidebar.radio(
+    backend_choice = c_eng.selectbox(
         "Simulation Backend",
         options=backend_options,
         index=1 if ngspice_ready else 0,
         help="OpenVAF+ngspice runs compiled BSIM-BULK 107.2+ OSDI when available.",
     )
-    if ngspice_ready:
-        st.sidebar.success("OpenVAF + ngspice OSDI: available")
-    else:
-        st.sidebar.warning("OpenVAF + ngspice OSDI: unavailable (using Python surrogate)")
-
+    obj_keys: list[ObjectiveName] = ["floored_relative", "log10_decade", "hybrid_log_gm"]
+    objective = c_obj.selectbox(
+        "Fitting Objective Equation",
+        options=obj_keys,
+        format_func=lambda k: OBJECTIVE_FORMULAS[k][0],
+    )
+    c_btn.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+    run_clicked = c_btn.button(
+        "Run Fitting [Shift+Enter]",
+        type="primary",
+        use_container_width=True,
+    )
     use_ngspice = backend_choice == "OpenVAF + ngspice (OSDI)" and ngspice_ready
+    return flavour_key, use_ngspice, objective, run_clicked
+
+
+def render_app() -> None:
+    """Render the HV MOSFET BSIM-BULK 107.2+ parameter extraction dashboard."""
+    st.set_page_config(page_title="HV MOSFET BSIM-BULK 107.2+ Extractor", layout="wide")
+    st.title("HV MOSFET BSIM-BULK 107.2+ Parameter Extraction")
+    st.caption(
+        "Power PDK HV flavours (5V–16V) & ProPlus `.dat` -> Iterative multi-stage TRF (n<=3) -> "
+        "SPICE `.model` / `.lib`. Click legend items to toggle traces; press Shift+Enter to fit."
+    )
+    _inject_fit_hotkey()
+
+    uploaded_files, stages, max_iters, bounds = _render_sidebar_settings()
+    ngspice_ready = _check_ngspice_available()
+    flavour_key, use_ngspice, objective, run_clicked = _render_top_bar(ngspice_ready)
     evaluator, backend_label = _get_backend_evaluator(use_ngspice)
-    stages, max_iters, objective = _render_extraction_controls()
-    bounds = _render_bounds_editor()
+
+    if st.session_state.get("active_flavour") != flavour_key:
+        st.session_state["active_flavour"] = flavour_key
+        st.session_state.pop("multi_result", None)
 
     idvd_ds: WaferDataset | None = None
     if uploaded_files:
@@ -469,9 +525,11 @@ def render_app() -> None:
             st.error(err or "Unable to parse uploaded files.")
             return
         idvg_ds = parsed_ds
+        initial_card = _load_initial_modelcard()
     else:
-        idvg_ds, idvd_ds = _load_builtin_datasets()
-        st.info(f"Pre-loaded built-in dataset: {idvg_ds.source_description}")
+        idvg_ds, idvd_ds = synthesize_hv_flavour_suite(flavour_key)
+        initial_card = get_flavour_initial_card(flavour_key)
+        st.info(f"Pre-loaded dataset: {idvg_ds.source_description}")
 
     obj_title, obj_latex = OBJECTIVE_FORMULAS[objective]
     st.markdown(f"**Active Fitting Equation — {obj_title}:**")
@@ -479,8 +537,6 @@ def render_app() -> None:
     render_physics_reference()
     render_device_foms(idvg_ds.median_sweep)
 
-    initial_card = _load_initial_modelcard()
-    run_clicked = st.sidebar.button("Run Iterative Extraction", type="primary")
     if run_clicked and stages:
         with st.spinner(f"Running {max_iters}-iter extraction via {backend_label}..."):
             st.session_state["multi_result"] = run_iterative_extraction(
