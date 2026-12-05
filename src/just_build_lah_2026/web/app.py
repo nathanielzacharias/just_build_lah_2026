@@ -1,60 +1,486 @@
-"""Streamlit web application for ProPlus ``.dat`` BSIM-BULK 107.2+ extraction."""
+"""Streamlit dashboard for 5V EDFET BSIM-BULK 107.2+ parameter extraction."""
 
 from __future__ import annotations
 
-import plotly.graph_objects as go
+import importlib
+from collections.abc import Callable
+from typing import Any
+
+import numpy as np
 import streamlit as st
 
-from just_build_lah_2026.io.proplus_parser import parse_proplus_dat
-from just_build_lah_2026.model.bsim_bulk import BsimBulkModelCard
+from just_build_lah_2026.contracts import (
+    DEFAULT_PARAM_BOUNDS,
+    BsimBulkModelCard,
+    DeviceSweep,
+    ExtractionResult,
+    FloatArray,
+    ModelEvaluator,
+    WaferDataset,
+)
+from just_build_lah_2026.web.plots import (
+    build_gm_vg_figure,
+    build_idvd_figure,
+    build_idvg_figure,
+    build_residual_figure,
+)
+
+_EDITABLE_PARAMS: tuple[str, ...] = (
+    "VTH0",
+    "NFACTOR",
+    "U0",
+    "UA",
+    "UB",
+    "UC",
+    "RDSW",
+    "PRWG",
+    "PRWB",
+)
+
+
+def _try_import_attr(module_name: str, *attr_names: str) -> Any | None:
+    """Safely import the first available attribute from a sibling module."""
+    try:
+        mod = importlib.import_module(module_name)
+    except ImportError:
+        return None
+    for attr in attr_names:
+        if hasattr(mod, attr):
+            return getattr(mod, attr)
+    return None
+
+
+def _fallback_evaluate(card: BsimBulkModelCard, sweep: DeviceSweep) -> FloatArray:
+    """Lightweight analytical NMOS DC fallback when sibling backends are unavailable."""
+    vth = float(card.params.get("VTH0", 0.72))
+    nfactor = max(float(card.params.get("NFACTOR", 0.6)), 0.05)
+    u0 = max(float(card.params.get("U0", 0.038)), 1e-4)
+    ua = float(card.params.get("UA", 0.45))
+    rdsw = max(float(card.params.get("RDSW", 350.0)), 0.0)
+    cox = 3.9 * 8.854e-12 / max(float(card.params.get("TOX", 1.2e-8)), 1e-9)
+
+    vt = 0.02585
+    n_slope = 1.0 + nfactor
+    vov = n_slope * vt * np.log1p(np.exp(np.clip((sweep.vgs - vth) / (n_slope * vt), -40.0, 40.0)))
+    vds_eff = np.minimum(sweep.vds, vov)
+    mu_eff = u0 / (1.0 + np.maximum(ua, 0.0) * 0.1 * vov)
+    beta = mu_eff * cox * (sweep.width_m / max(sweep.length_m, 1e-9))
+    ids_intr = beta * (vov - 0.5 * vds_eff) * vds_eff
+    r_tot = (rdsw * 1e-6) / max(sweep.width_m, 1e-9)
+    ids = ids_intr / (1.0 + r_tot * np.maximum(ids_intr / np.maximum(sweep.vds, 1e-6), 0.0))
+    return np.asarray(ids, dtype=np.float64)
+
+
+def _load_initial_modelcard() -> BsimBulkModelCard:
+    """Load the 5V EDFET starting modelcard from literature data or default contract."""
+    loader = _try_import_attr(
+        "just_build_lah_2026.data.literature",
+        "get_edfet_5v_modelcard",
+        "get_starting_modelcard",
+        "default_edfet_modelcard",
+    )
+    if callable(loader):
+        card = loader()
+        if isinstance(card, BsimBulkModelCard):
+            return card.clone()
+    return BsimBulkModelCard()
+
+
+def _build_fallback_wafer_datasets() -> tuple[WaferDataset, WaferDataset]:
+    """Synthesize minimal 5V EDFET Id-Vg linear and Id-Vd datasets for standalone mode."""
+    rng = np.random.default_rng(42)
+    base_card = _load_initial_modelcard()
+    vgs_lin = np.linspace(0.0, 5.0, 101, dtype=np.float64)
+    vds_lin = np.full_like(vgs_lin, 0.05)
+    vbs_lin = np.zeros_like(vgs_lin)
+
+    lin_dies: list[DeviceSweep] = []
+    for i in range(9):
+        card = base_card.clone()
+        card.params["VTH0"] += float(rng.normal(0.0, 0.035))
+        card.params["U0"] *= float(1.0 + rng.normal(0.0, 0.04))
+        card.params["RDSW"] *= float(1.0 + rng.normal(0.0, 0.06))
+        template = DeviceSweep(
+            sweep_name=f"IdVg_lin_die{i + 1:02d}",
+            vgs=vgs_lin,
+            vds=vds_lin,
+            vbs=vbs_lin,
+            ids=np.zeros_like(vgs_lin),
+            width_m=10e-6,
+            length_m=0.5e-6,
+            die_id=f"die_{i + 1:02d}",
+            sweep_type="idvg_lin",
+        )
+        ids = _fallback_evaluate(card, template)
+        lin_dies.append(
+            DeviceSweep(
+                sweep_name=template.sweep_name,
+                vgs=vgs_lin,
+                vds=vds_lin,
+                vbs=vbs_lin,
+                ids=ids,
+                width_m=template.width_m,
+                length_m=template.length_m,
+                die_id=template.die_id,
+                sweep_type="idvg_lin",
+            )
+        )
+    med_ids_lin = np.median(np.vstack([d.ids for d in lin_dies]), axis=0)
+    idvg_ds = WaferDataset(
+        die_sweeps=lin_dies,
+        median_sweep=DeviceSweep(
+            sweep_name="IdVg_lin_wafer_median",
+            vgs=vgs_lin,
+            vds=vds_lin,
+            vbs=vbs_lin,
+            ids=med_ids_lin,
+            width_m=10e-6,
+            length_m=0.5e-6,
+            die_id="wafer_median",
+            sweep_type="idvg_lin",
+        ),
+        source_description="Built-in synthetic 5V EDFET 9-die wafer (Id-Vg linear)",
+    )
+
+    vds_grid = np.linspace(0.0, 5.0, 51, dtype=np.float64)
+    vgs_steps = np.array([1.5, 2.5, 3.5, 5.0], dtype=np.float64)
+    vgs_vd = np.repeat(vgs_steps, vds_grid.size)
+    vds_vd = np.tile(vds_grid, vgs_steps.size)
+    vbs_vd = np.zeros_like(vds_vd)
+    vd_dies: list[DeviceSweep] = []
+    for i in range(9):
+        card = base_card.clone()
+        card.params["VTH0"] += float(rng.normal(0.0, 0.035))
+        card.params["U0"] *= float(1.0 + rng.normal(0.0, 0.04))
+        template = DeviceSweep(
+            sweep_name=f"IdVd_die{i + 1:02d}",
+            vgs=vgs_vd,
+            vds=vds_vd,
+            vbs=vbs_vd,
+            ids=np.zeros_like(vds_vd),
+            width_m=10e-6,
+            length_m=0.5e-6,
+            die_id=f"die_{i + 1:02d}",
+            sweep_type="idvd",
+        )
+        ids = _fallback_evaluate(card, template)
+        vd_dies.append(
+            DeviceSweep(
+                sweep_name=template.sweep_name,
+                vgs=vgs_vd,
+                vds=vds_vd,
+                vbs=vbs_vd,
+                ids=ids,
+                width_m=template.width_m,
+                length_m=template.length_m,
+                die_id=template.die_id,
+                sweep_type="idvd",
+            )
+        )
+    med_ids_vd = np.median(np.vstack([d.ids for d in vd_dies]), axis=0)
+    idvd_ds = WaferDataset(
+        die_sweeps=vd_dies,
+        median_sweep=DeviceSweep(
+            sweep_name="IdVd_wafer_median",
+            vgs=vgs_vd,
+            vds=vds_vd,
+            vbs=vbs_vd,
+            ids=med_ids_vd,
+            width_m=10e-6,
+            length_m=0.5e-6,
+            die_id="wafer_median",
+            sweep_type="idvd",
+        ),
+        source_description="Built-in synthetic 5V EDFET 9-die wafer (Id-Vd family)",
+    )
+    return idvg_ds, idvd_ds
+
+
+def _load_builtin_datasets() -> tuple[WaferDataset, WaferDataset]:
+    """Load built-in 5V EDFET wafer datasets from ``data.synth_wafer`` or fallback."""
+    synth_fn = _try_import_attr(
+        "just_build_lah_2026.data.synth_wafer",
+        "synthesize_edfet_wafer_datasets",
+        "generate_edfet_wafer_datasets",
+        "build_edfet_wafer_datasets",
+    )
+    if callable(synth_fn):
+        result = synth_fn()
+        if isinstance(result, dict):
+            idvg = result.get("idvg_lin")
+            idvd = result.get("idvd")
+            if isinstance(idvg, WaferDataset) and isinstance(idvd, WaferDataset):
+                return idvg, idvd
+    return _build_fallback_wafer_datasets()
+
+
+def _aggregate_sweeps_to_dataset(sweeps: list[DeviceSweep], source_desc: str) -> WaferDataset:
+    """Aggregate parsed sweeps into a ``WaferDataset`` with per-bias median."""
+    ref = sweeps[0]
+    aligned = [s for s in sweeps if s.ids.shape == ref.ids.shape]
+    median_ids = np.median(np.vstack([s.ids for s in aligned]), axis=0)
+    median_sweep = DeviceSweep(
+        sweep_name=f"{ref.sweep_name}_median",
+        vgs=ref.vgs,
+        vds=ref.vds,
+        vbs=ref.vbs,
+        ids=np.asarray(median_ids, dtype=np.float64),
+        width_m=ref.width_m,
+        length_m=ref.length_m,
+        temp_c=ref.temp_c,
+        die_id="wafer_median",
+        sweep_type=ref.sweep_type,
+        metadata=dict(ref.metadata),
+    )
+    return WaferDataset(
+        die_sweeps=aligned,
+        median_sweep=median_sweep,
+        source_description=source_desc,
+    )
+
+
+def _parse_uploaded_files(uploaded_files: list[Any]) -> tuple[WaferDataset | None, str | None]:
+    """Parse one or more uploaded ProPlus ``.dat`` files into a ``WaferDataset``."""
+    parse_fn = _try_import_attr("just_build_lah_2026.io.proplus_parser", "parse_proplus_dat")
+    if not callable(parse_fn):
+        return None, "ProPlus parser module is unavailable."
+
+    all_sweeps: list[DeviceSweep] = []
+    for file_obj in uploaded_files:
+        raw_text = file_obj.getvalue().decode("utf-8", errors="replace")
+        try:
+            parsed = parse_fn(raw_text, source_name=file_obj.name)
+        except ValueError as exc:
+            return None, f"Failed to parse {file_obj.name}: {exc}"
+        all_sweeps.extend(parsed)
+
+    if not all_sweeps:
+        return None, "No valid sweeps found in uploaded files."
+    names = ", ".join(f.name for f in uploaded_files)
+    return _aggregate_sweeps_to_dataset(all_sweeps, f"Uploaded ProPlus .dat: {names}"), None
+
+
+def _get_backend_evaluator(use_ngspice: bool) -> tuple[ModelEvaluator, str]:
+    """Resolve the selected simulation backend and return ``(evaluator, label)``."""
+    if use_ngspice:
+        ng_eval = _try_import_attr(
+            "just_build_lah_2026.backends.ngspice_osdi",
+            "evaluate_ngspice_osdi",
+            "NgspiceOsdiEvaluator",
+        )
+        if callable(ng_eval):
+            evaluator = ng_eval() if isinstance(ng_eval, type) else ng_eval
+            return evaluator, "OpenVAF + ngspice (OSDI)"
+
+    surr_eval = _try_import_attr(
+        "just_build_lah_2026.backends.surrogate",
+        "evaluate_surrogate",
+        "SurrogateEvaluator",
+    )
+    if callable(surr_eval):
+        evaluator = surr_eval() if isinstance(surr_eval, type) else surr_eval
+        return evaluator, "Python BSIM-BULK Surrogate"
+
+    return _fallback_evaluate, "Built-in Analytical Fallback"
+
+
+def _check_ngspice_available() -> bool:
+    """Return True if the OpenVAF+ngspice OSDI backend is available at runtime."""
+    check_fn = _try_import_attr(
+        "just_build_lah_2026.backends.ngspice_osdi",
+        "is_ngspice_osdi_available",
+    )
+    return bool(check_fn()) if callable(check_fn) else False
+
+
+def _render_bounds_editor() -> dict[str, tuple[float, float]]:
+    """Render sidebar inputs for editable extraction parameter bounds."""
+    bounds: dict[str, tuple[float, float]] = dict(DEFAULT_PARAM_BOUNDS)
+    with st.sidebar.expander("Editable Parameter Bounds", expanded=False):
+        for param in _EDITABLE_PARAMS:
+            lo_default, hi_default = DEFAULT_PARAM_BOUNDS[param]
+            col_lo, col_hi = st.columns(2)
+            lo = col_lo.number_input(
+                f"{param} min",
+                value=float(lo_default),
+                format="%.4g",
+                key=f"bound_lo_{param}",
+            )
+            hi = col_hi.number_input(
+                f"{param} max",
+                value=float(hi_default),
+                format="%.4g",
+                key=f"bound_hi_{param}",
+            )
+            bounds[param] = (min(lo, hi), max(lo, hi))
+    return bounds
+
+
+def _run_extraction(
+    sweep: DeviceSweep,
+    initial_card: BsimBulkModelCard,
+    evaluator: ModelEvaluator,
+    bounds: dict[str, tuple[float, float]],
+) -> ExtractionResult:
+    """Invoke the 2-step IdVg-linear extractor or return a clear fallback result."""
+    extractor: Callable[..., ExtractionResult] | None = _try_import_attr(
+        "just_build_lah_2026.extraction.idvg_linear",
+        "extract_idvg_linear",
+    )
+    if callable(extractor):
+        return extractor(
+            sweep=sweep,
+            initial_card=initial_card,
+            evaluator=evaluator,
+            bounds=bounds,
+        )
+    return ExtractionResult(
+        modelcard=initial_card.clone(),
+        rms_rel_error_pct=0.0,
+        n_evaluations=0,
+        converged=False,
+        message="2-step IdVg-linear extractor module not yet installed; showing initial modelcard.",
+    )
+
+
+def _render_plot_tabs(
+    idvg_ds: WaferDataset,
+    idvd_ds: WaferDataset | None,
+    init_idvg: FloatArray,
+    fit_idvg: FloatArray | None,
+    init_idvd: FloatArray | None,
+    fit_idvd: FloatArray | None,
+) -> None:
+    """Render the interactive Plotly characterization tabs."""
+    tab_lin, tab_log, tab_gm, tab_idvd, tab_res = st.tabs(
+        ["Id-Vg (Linear)", "Id-Vg (Log)", "gm-Vg", "Id-Vd Family", "% Residual Error"]
+    )
+    with tab_lin:
+        st.plotly_chart(
+            build_idvg_figure(idvg_ds, init_idvg, fit_idvg, log_scale=False),
+            use_container_width=True,
+        )
+    with tab_log:
+        st.plotly_chart(
+            build_idvg_figure(idvg_ds, init_idvg, fit_idvg, log_scale=True),
+            use_container_width=True,
+        )
+    with tab_gm:
+        st.plotly_chart(
+            build_gm_vg_figure(idvg_ds, init_idvg, fit_idvg),
+            use_container_width=True,
+        )
+    with tab_idvd:
+        if idvd_ds is not None:
+            st.plotly_chart(
+                build_idvd_figure(idvd_ds, init_idvd, fit_idvd),
+                use_container_width=True,
+            )
+        else:
+            st.info("No Id-Vd family dataset loaded for the current upload.")
+    with tab_res:
+        st.plotly_chart(
+            build_residual_figure(
+                idvg_ds.median_sweep.vgs,
+                idvg_ds.median_sweep.ids,
+                init_idvg,
+                fit_idvg,
+            ),
+            use_container_width=True,
+        )
 
 
 def render_app() -> None:
-    """Render the interactive BSIM-BULK parameter extraction dashboard."""
-    st.set_page_config(page_title="BSIM-BULK 107.2+ Extractor", layout="wide")
-    st.title("BSIM-BULK 107.2+ Parameter Extraction Demo")
-    st.caption("Upload a ProPlus `.dat` IV file -> inspect sweeps -> extract SPICE modelcard.")
-
-    uploaded = st.file_uploader("Upload ProPlus .dat file", type=["dat", "txt", "csv"])
-    if uploaded is None:
-        st.info("Upload a ProPlus `.dat` measurement file to begin.")
-        return
-
-    raw_text = uploaded.getvalue().decode("utf-8", errors="replace")
-    try:
-        sweeps = parse_proplus_dat(raw_text, source_name=uploaded.name)
-    except ValueError as exc:
-        st.error(str(exc))
-        return
-
-    sweep = sweeps[0]
-    st.subheader(f"Parsed Sweep: {sweep.sweep_name} ({len(sweep.ids)} points)")
-
-    fig = go.Figure()
-    fig.add_trace(
-        go.Scatter(
-            x=sweep.vgs,
-            y=sweep.ids,
-            mode="markers",
-            name="Measured Ids",
-        )
+    """Render the 5V EDFET BSIM-BULK 107.2+ parameter extraction dashboard."""
+    st.set_page_config(page_title="5V EDFET BSIM-BULK 107.2+ Extractor", layout="wide")
+    st.title("5V EDFET BSIM-BULK 107.2+ Parameter Extraction")
+    st.caption(
+        "Multi-die ProPlus `.dat` wafer median -> 2-step IdVg-linear TRF extraction -> "
+        "SPICE `.model` / `.lib` export."
     )
-    fig.update_layout(
-        xaxis_title="Vgs (V)",
-        yaxis_title="Ids (A)",
-        yaxis_type="log",
-        template="plotly_white",
-    )
-    st.plotly_chart(fig, use_container_width=True)
 
-    card = BsimBulkModelCard()
-    st.subheader("BSIM-BULK 107.2 Modelcard Preview")
-    spice_text = card.to_spice_modelcard()
+    st.sidebar.header("Data & Backend Controls")
+    uploaded_files = st.sidebar.file_uploader(
+        "Upload ProPlus .dat file(s)",
+        type=["dat", "txt", "csv"],
+        accept_multiple_files=True,
+    )
+
+    ngspice_ready = _check_ngspice_available()
+    backend_options = ["Python Surrogate", "OpenVAF + ngspice (OSDI)"]
+    backend_choice = st.sidebar.radio(
+        "Simulation Backend",
+        options=backend_options,
+        index=1 if ngspice_ready else 0,
+        help="OpenVAF+ngspice runs compiled BSIM-BULK 107.2+ OSDI when available.",
+    )
+    if ngspice_ready:
+        st.sidebar.success("OpenVAF + ngspice OSDI: available")
+    else:
+        st.sidebar.warning("OpenVAF + ngspice OSDI: unavailable (using Python surrogate)")
+
+    use_ngspice = backend_choice == "OpenVAF + ngspice (OSDI)" and ngspice_ready
+    evaluator, backend_label = _get_backend_evaluator(use_ngspice)
+    bounds = _render_bounds_editor()
+
+    idvd_ds: WaferDataset | None = None
+    if uploaded_files:
+        parsed_ds, err = _parse_uploaded_files(uploaded_files)
+        if err is not None or parsed_ds is None:
+            st.error(err or "Unable to parse uploaded files.")
+            return
+        idvg_ds = parsed_ds
+    else:
+        idvg_ds, idvd_ds = _load_builtin_datasets()
+        st.info(f"Using built-in fallback dataset: {idvg_ds.source_description}")
+
+    initial_card = _load_initial_modelcard()
+    run_clicked = st.sidebar.button("Run 2-Step IdVg-Linear Extraction", type="primary")
+    if run_clicked:
+        with st.spinner(f"Extracting BSIM-BULK parameters via {backend_label}..."):
+            st.session_state["extraction_result"] = _run_extraction(
+                idvg_ds.median_sweep,
+                initial_card,
+                evaluator,
+                bounds,
+            )
+
+    result: ExtractionResult | None = st.session_state.get("extraction_result")
+    fitted_card = result.modelcard if result is not None else None
+
+    init_idvg = evaluator(initial_card, idvg_ds.median_sweep)
+    fit_idvg = evaluator(fitted_card, idvg_ds.median_sweep) if fitted_card is not None else None
+    init_idvd = evaluator(initial_card, idvd_ds.median_sweep) if idvd_ds is not None else None
+    fit_idvd = (
+        evaluator(fitted_card, idvd_ds.median_sweep)
+        if (idvd_ds is not None and fitted_card is not None)
+        else None
+    )
+
+    if result is not None:
+        m1, m2, m3 = st.columns(3)
+        m1.metric("RMS Relative Error", f"{result.rms_rel_error_pct:.2f}%")
+        m2.metric("Evaluations", str(result.n_evaluations))
+        m3.metric("Status", "Converged" if result.converged else "Not converged")
+        st.caption(f"Backend: {backend_label} | {result.message}")
+
+    _render_plot_tabs(idvg_ds, idvd_ds, init_idvg, fit_idvg, init_idvd, fit_idvd)
+
+    active_card = fitted_card or initial_card
+    st.subheader("BSIM-BULK 107.2+ Modelcard Export")
+    spice_text = active_card.to_spice_modelcard()
     st.code(spice_text, language="spice")
-    st.download_button(
-        label="Download .model card",
+    c_lib, c_mod = st.columns(2)
+    c_lib.download_button(
+        label="Download .lib",
         data=spice_text,
-        file_name=f"{card.model_name}.lib",
+        file_name=f"{active_card.model_name}.lib",
+        mime="text/plain",
+    )
+    c_mod.download_button(
+        label="Download .model",
+        data=spice_text,
+        file_name=f"{active_card.model_name}.model",
         mime="text/plain",
     )
 
