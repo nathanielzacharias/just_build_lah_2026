@@ -24,6 +24,11 @@ from just_build_lah_2026.data.hv_flavours import (
     get_flavour_initial_card,
     synthesize_hv_flavour_suite,
 )
+from just_build_lah_2026.extraction.gemini_tuner import (
+    DEFAULT_GEMINI_MODEL,
+    GeminiTuneResult,
+    tune_smooth_residual_with_gemini,
+)
 from just_build_lah_2026.extraction.multi_stage import (
     OBJECTIVE_FORMULAS,
     MultiStageExtractionResult,
@@ -37,11 +42,14 @@ from just_build_lah_2026.web.analytics import (
     render_param_delta_table,
 )
 from just_build_lah_2026.web.plots import (
+    add_gemini_overlay,
     build_convergence_figure,
     build_gm_vg_figure,
     build_idvd_figure,
     build_idvg_figure,
     build_residual_figure,
+    compute_gm,
+    compute_percent_residual,
 )
 
 _EDITABLE_PARAMS: tuple[str, ...] = (
@@ -374,26 +382,28 @@ def _render_plot_tabs(
     fit_idvg: FloatArray | None,
     init_idvd: FloatArray | None,
     fit_idvd: FloatArray | None,
+    gemini_idvg: FloatArray | None = None,
 ) -> None:
-    """Render the interactive Plotly characterization tabs."""
+    """Render the interactive Plotly characterization tabs with optional Gemini overlay."""
     tab_lin, tab_log, tab_gm, tab_idvd, tab_res = st.tabs(
         ["Id-Vg (Linear)", "Id-Vg (Log)", "gm-Vg", "Id-Vd Family", "% Residual Error"]
     )
+    med = idvg_ds.median_sweep
     with tab_lin:
-        st.plotly_chart(
-            build_idvg_figure(idvg_ds, init_idvg, fit_idvg, log_scale=False),
-            use_container_width=True,
-        )
+        fig_lin = build_idvg_figure(idvg_ds, init_idvg, fit_idvg, log_scale=False)
+        if gemini_idvg is not None:
+            add_gemini_overlay(fig_lin, med.vgs, gemini_idvg, log_scale=False)
+        st.plotly_chart(fig_lin, use_container_width=True)
     with tab_log:
-        st.plotly_chart(
-            build_idvg_figure(idvg_ds, init_idvg, fit_idvg, log_scale=True),
-            use_container_width=True,
-        )
+        fig_log = build_idvg_figure(idvg_ds, init_idvg, fit_idvg, log_scale=True)
+        if gemini_idvg is not None:
+            add_gemini_overlay(fig_log, med.vgs, gemini_idvg, log_scale=True)
+        st.plotly_chart(fig_log, use_container_width=True)
     with tab_gm:
-        st.plotly_chart(
-            build_gm_vg_figure(idvg_ds, init_idvg, fit_idvg),
-            use_container_width=True,
-        )
+        fig_gm = build_gm_vg_figure(idvg_ds, init_idvg, fit_idvg)
+        if gemini_idvg is not None:
+            add_gemini_overlay(fig_gm, med.vgs, compute_gm(med.vgs, gemini_idvg))
+        st.plotly_chart(fig_gm, use_container_width=True)
     with tab_idvd:
         if idvd_ds is not None:
             st.plotly_chart(
@@ -403,15 +413,15 @@ def _render_plot_tabs(
         else:
             st.info("No Id-Vd family dataset loaded for the current upload.")
     with tab_res:
-        st.plotly_chart(
-            build_residual_figure(
-                idvg_ds.median_sweep.vgs,
-                idvg_ds.median_sweep.ids,
-                init_idvg,
-                fit_idvg,
-            ),
-            use_container_width=True,
-        )
+        fig_res = build_residual_figure(med.vgs, med.ids, init_idvg, fit_idvg)
+        if gemini_idvg is not None:
+            add_gemini_overlay(
+                fig_res,
+                med.vgs,
+                compute_percent_residual(med.ids, gemini_idvg),
+                name="Gemini smooth error (%)",
+            )
+        st.plotly_chart(fig_res, use_container_width=True)
 
 
 def _inject_fit_hotkey() -> None:
@@ -469,8 +479,11 @@ def _render_sidebar_settings() -> tuple[list[Any], list[str], int, dict[str, tup
     return list(uploaded_files or []), stages, max_iters, bounds
 
 
-def _render_sidebar_downloads(active_card: BsimBulkModelCard) -> str:
-    """Render .lib and .model download buttons at the bottom of the left sidebar."""
+def _render_sidebar_downloads(
+    active_card: BsimBulkModelCard,
+    gemini_card: BsimBulkModelCard | None = None,
+) -> str:
+    """Render .lib, .model, and optional Gemini-tuned download buttons in sidebar footer."""
     spice_text = active_card.to_spice_modelcard()
     st.sidebar.divider()
     st.sidebar.caption("Export BSIM-BULK 107.2+ Modelcard")
@@ -489,14 +502,37 @@ def _render_sidebar_downloads(active_card: BsimBulkModelCard) -> str:
         mime="text/plain",
         use_container_width=True,
     )
+    if gemini_card is not None:
+        st.sidebar.download_button(
+            label="Download Gemini Smooth .model",
+            data=gemini_card.to_spice_modelcard(),
+            file_name=f"{gemini_card.model_name}.model",
+            mime="text/plain",
+            use_container_width=True,
+        )
     return spice_text
+
+
+_GEMINI_SPARKLE_SVG = (
+    "<svg width='16' height='16' viewBox='0 0 28 28' fill='none' "
+    "xmlns='http://www.w3.org/2000/svg' style='vertical-align:middle;margin-right:4px;'>"
+    "<defs><linearGradient id='gemGrad' x1='0%' y1='0%' x2='100%' y2='100%'>"
+    "<stop offset='0%' stop-color='#4285F4'/>"
+    "<stop offset='50%' stop-color='#9B72CB'/>"
+    "<stop offset='100%' stop-color='#D96570'/>"
+    "</linearGradient></defs>"
+    "<path d='M14 0C14 7.732 20.268 14 28 14C20.268 14 14 20.268 14 28"
+    "C14 20.268 7.732 14 0 14C7.732 14 14 7.732 14 0Z' fill='url(#gemGrad)'/>"
+    "</svg>"
+)
 
 
 def _render_top_bar(
     ngspice_ready: bool,
-) -> tuple[str, bool, ObjectiveName, bool, bool]:
-    """Render top bar: HV flavour, backend, objective, equations toggle, and Run Fitting button."""
-    c_dev, c_eng, c_obj, c_eq, c_btn = st.columns([2.2, 1.5, 2.0, 0.9, 1.4])
+    has_fitted: bool,
+) -> tuple[str, bool, ObjectiveName, bool, bool, bool]:
+    """Render top bar with HV flavour, backend, objective, Run Fitting, and Gemini Tune button."""
+    c_dev, c_eng, c_obj, c_eq, c_btn, c_gem = st.columns([2.0, 1.3, 1.8, 0.8, 1.3, 1.4])
     flavour_keys = list(HV_FLAVOURS.keys())
     flavour_key = c_dev.selectbox(
         "Power PDK HV Flavour",
@@ -524,8 +560,64 @@ def _render_top_bar(
         type="primary",
         use_container_width=True,
     )
+    c_gem.markdown(
+        f"<div style='height: 28px; display:flex; align-items:flex-end; "
+        f"justify-content:flex-end; font-size:0.72rem; font-weight:600; color:#475569;'>"
+        f"{_GEMINI_SPARKLE_SVG}Google Gemini</div>",
+        unsafe_allow_html=True,
+    )
+    gemini_clicked = c_gem.button(
+        "✦ Smooth Residual",
+        disabled=not has_fitted,
+        help="Send fitted params to Gemini API for C1-smooth, kink-free residual % error.",
+        use_container_width=True,
+    )
     use_ngspice = backend_choice == "OpenVAF + ngspice (OSDI)" and ngspice_ready
-    return flavour_key, use_ngspice, objective, show_eq, run_clicked
+    return flavour_key, use_ngspice, objective, show_eq, run_clicked, gemini_clicked
+
+
+def _handle_gemini_tune(
+    gemini_clicked: bool,
+    fitted_card: BsimBulkModelCard | None,
+    sweep: DeviceSweep,
+    evaluator: ModelEvaluator,
+    bounds: dict[str, tuple[float, float]],
+    gemini_model: str,
+) -> BsimBulkModelCard | None:
+    """Run Gemini smooth-residual tuning when clicked and render status/error banners."""
+    if gemini_clicked and fitted_card is not None:
+        with st.status(
+            f"Calling {gemini_model} for C1-smooth residual tuning...", expanded=False
+        ) as status:
+            g_res = tune_smooth_residual_with_gemini(
+                fitted_card,
+                sweep,
+                evaluator,
+                bounds=bounds,
+                model_name=gemini_model,
+            )
+            st.session_state["gemini_result"] = g_res
+            if g_res.ok:
+                status.update(
+                    label=f"Gemini ({gemini_model}) smooth tuning complete", state="complete"
+                )
+            else:
+                status.update(label=f"Gemini error: {g_res.error_type}", state="error")
+
+    gemini_res: GeminiTuneResult | None = st.session_state.get("gemini_result")
+    if gemini_res is None:
+        return None
+    if not gemini_res.ok:
+        st.error(
+            f"Gemini Smooth-Tune failed [{gemini_res.error_type}]: {gemini_res.error_message} "
+            "(Existing TRF-fitted model preserved.)"
+        )
+        return None
+    st.info(
+        f"Gemini ({gemini_res.model_used}) smooth-residual tradeoff: {gemini_res.rationale} "
+        f"| Kink score: {gemini_res.kink_before:.2f} -> {gemini_res.kink_after:.2f}"
+    )
+    return gemini_res.tuned_card
 
 
 def render_app() -> None:
@@ -536,13 +628,21 @@ def render_app() -> None:
     st.markdown("<div id='top-plot'></div>", unsafe_allow_html=True)
 
     uploaded_files, stages, max_iters, bounds = _render_sidebar_settings()
+    gemini_model = st.sidebar.selectbox(
+        "Gemini Smooth-Tune Model",
+        options=[DEFAULT_GEMINI_MODEL, "gemini-2.5-pro", "gemini-2.5-flash"],
+    )
     ngspice_ready = _check_ngspice_available()
-    flavour_key, use_ngspice, objective, show_eq, run_clicked = _render_top_bar(ngspice_ready)
+    has_fitted = st.session_state.get("multi_result") is not None
+    flavour_key, use_ngspice, objective, show_eq, run_clicked, gemini_clicked = _render_top_bar(
+        ngspice_ready, has_fitted
+    )
     evaluator, backend_label = _get_backend_evaluator(use_ngspice)
 
     if st.session_state.get("active_flavour") != flavour_key:
         st.session_state["active_flavour"] = flavour_key
         st.session_state.pop("multi_result", None)
+        st.session_state.pop("gemini_result", None)
 
     idvd_ds: WaferDataset | None = None
     if uploaded_files:
@@ -568,16 +668,23 @@ def render_app() -> None:
                 objective=objective,
                 bounds=bounds,
             )
+            st.session_state.pop("gemini_result", None)
             st.session_state["fit_flash_id"] = int(st.session_state.get("fit_flash_id", 0)) + 1
 
     multi_res: MultiStageExtractionResult | None = st.session_state.get("multi_result")
     result: ExtractionResult | None = multi_res.final_result if multi_res is not None else None
     fitted_card = result.modelcard if result is not None else None
+
+    gemini_card = _handle_gemini_tune(
+        gemini_clicked, fitted_card, idvg_ds.median_sweep, evaluator, bounds, gemini_model
+    )
+
     active_card = fitted_card or initial_card
-    spice_text = _render_sidebar_downloads(active_card)
+    spice_text = _render_sidebar_downloads(active_card, gemini_card)
 
     init_idvg = evaluator(initial_card, idvg_ds.median_sweep)
     fit_idvg = evaluator(fitted_card, idvg_ds.median_sweep) if fitted_card is not None else None
+    gem_idvg = evaluator(gemini_card, idvg_ds.median_sweep) if gemini_card is not None else None
     init_idvd = evaluator(initial_card, idvd_ds.median_sweep) if idvd_ds is not None else None
     fit_idvd = (
         evaluator(fitted_card, idvd_ds.median_sweep)
@@ -588,11 +695,11 @@ def render_app() -> None:
     if show_eq:
         col_plot, col_eq = st.columns([0.72, 0.28], gap="medium")
         with col_plot:
-            _render_plot_tabs(idvg_ds, idvd_ds, init_idvg, fit_idvg, init_idvd, fit_idvd)
+            _render_plot_tabs(idvg_ds, idvd_ds, init_idvg, fit_idvg, init_idvd, fit_idvd, gem_idvg)
         with col_eq:
             render_equations_pane(objective)
     else:
-        _render_plot_tabs(idvg_ds, idvd_ds, init_idvg, fit_idvg, init_idvd, fit_idvd)
+        _render_plot_tabs(idvg_ds, idvd_ds, init_idvg, fit_idvg, init_idvd, fit_idvd, gem_idvg)
 
     flash_id = int(st.session_state.get("fit_flash_id", 0))
     render_fom_and_status_card(idvg_ds.median_sweep, result, flash_id=flash_id)

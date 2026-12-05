@@ -11,6 +11,7 @@ _DIE_COLOR = "rgba(148, 163, 184, 0.35)"
 _MEDIAN_COLOR = "#1d4ed8"
 _INITIAL_COLOR = "#f59e0b"
 _FITTED_COLOR = "#10b981"
+_GEMINI_COLOR = "#7c3aed"
 _LOG_FLOOR_A = 1e-15
 
 
@@ -434,5 +435,28 @@ def build_convergence_figure(
         yaxis_title="RMS Relative Error (%)",
         template="plotly_white",
         font={"family": "IBM Plex Sans, sans-serif"},
+    )
+    return fig
+
+
+def add_gemini_overlay(
+    fig: go.Figure,
+    x_values: FloatArray,
+    y_values: FloatArray,
+    *,
+    name: str = "Gemini smooth-tuned",
+    log_scale: bool = False,
+) -> go.Figure:
+    """Overlay a purple Gemini smooth-residual trace onto an existing Plotly figure."""
+    y_plot = _safe_log_current(y_values) if log_scale else y_values
+    fig.add_trace(
+        go.Scatter(
+            x=x_values,
+            y=y_plot,
+            mode="lines",
+            name=name,
+            legendgroup="gemini",
+            line={"color": _GEMINI_COLOR, "width": 2.4, "dash": "dashdot"},
+        )
     )
     return fig
