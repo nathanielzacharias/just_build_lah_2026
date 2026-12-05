@@ -2,40 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
-from numpy.typing import NDArray
 
-FloatArray = NDArray[np.float64]
+from just_build_lah_2026.contracts import DeviceSweep, FloatArray
 
-
-@dataclass(frozen=True, slots=True)
-class DeviceSweep:
-    """Single bias sweep extracted from a ProPlus ``.dat`` measurement file.
-
-    Attributes:
-        sweep_name: Identifier for the sweep (e.g., ``"IdVg_lin"`` or ``"IdVd"``).
-        vgs: Gate-to-source voltage array in volts.
-        vds: Drain-to-source voltage array in volts.
-        vbs: Bulk-to-source voltage array in volts.
-        ids: Drain current array in amperes.
-        width_m: Drawn channel width in meters.
-        length_m: Drawn channel length in meters.
-        temp_c: Measurement temperature in degrees Celsius.
-        metadata: Optional key-value header metadata parsed from the file.
-    """
-
-    sweep_name: str
-    vgs: FloatArray
-    vds: FloatArray
-    vbs: FloatArray
-    ids: FloatArray
-    width_m: float
-    length_m: float
-    temp_c: float = 25.0
-    metadata: dict[str, str] = field(default_factory=dict)
+__all__ = ["DeviceSweep", "FloatArray", "parse_proplus_dat"]
 
 
 def parse_proplus_dat(content: str, *, source_name: str = "upload.dat") -> list[DeviceSweep]:

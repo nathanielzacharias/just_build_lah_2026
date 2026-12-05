@@ -2,37 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
-
 import numpy as np
-from numpy.typing import NDArray
 from scipy.optimize import least_squares
 
-from just_build_lah_2026.io.proplus_parser import DeviceSweep
-from just_build_lah_2026.model.bsim_bulk import DEFAULT_PARAM_BOUNDS, BsimBulkModelCard
+from just_build_lah_2026.contracts import (
+    DEFAULT_PARAM_BOUNDS,
+    BsimBulkModelCard,
+    DeviceSweep,
+    ExtractionResult,
+    FloatArray,
+    ModelEvaluator,
+)
 
-FloatArray = NDArray[np.float64]
-ModelEvaluator = Callable[[BsimBulkModelCard, DeviceSweep], FloatArray]
-
-
-@dataclass(frozen=True, slots=True)
-class ExtractionResult:
-    """Outcome of a nonlinear regression extraction run.
-
-    Attributes:
-        modelcard: Fitted BSIM-BULK modelcard.
-        rms_rel_error_pct: Root-mean-square relative current error in percent.
-        n_evaluations: Number of residual evaluations performed by the optimizer.
-        converged: Whether the optimizer terminated with a success status.
-        message: Optimizer termination summary.
-    """
-
-    modelcard: BsimBulkModelCard
-    rms_rel_error_pct: float
-    n_evaluations: int
-    converged: bool
-    message: str
+__all__ = ["ExtractionResult", "ModelEvaluator", "run_extraction"]
 
 
 def run_extraction(

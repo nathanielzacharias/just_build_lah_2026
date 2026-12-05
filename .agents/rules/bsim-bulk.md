@@ -14,3 +14,4 @@ description: Domain rules for 5V EDFET NMOS, ProPlus .dat parsing, BSIM-BULK 107
   - `OpenVAF + ngspice (>= 40)`: Compile `bsimbulk.va -> bsimbulk.osdi` in `Dockerfile` at Cloud Build time; auto-detect binary at runtime and fall back gracefully to Python surrogate on Windows dev.
   - `Python surrogate`: Vectorized NumPy DC IV equations (`Id`, `gm`) matching `ModelEvaluator` signature.
 - **Cloud Run**: Stateless Streamlit container (`PORT=8080`, `gcloud run deploy --source .`); no persistent local disk state.
+- **Secrets**: Manage all Cloud Run secrets via Google Cloud Secret Manager (`--set-secrets`), never plain `--set-env-vars` or committed files.

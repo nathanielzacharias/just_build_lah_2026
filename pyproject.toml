@@ -50,10 +50,14 @@ select = [
     "B",   # flake8-bugbear
     "SIM", # flake8-simplify
     "D",   # pydocstyle
+    "C901", # McCabe cyclomatic complexity
 ]
 ignore = [
     "D104", # allow empty __init__.py without docstring if needed
 ]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
