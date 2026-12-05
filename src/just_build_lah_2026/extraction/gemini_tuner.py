@@ -17,7 +17,39 @@ from just_build_lah_2026.contracts import (
     ModelEvaluator,
 )
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+FALLBACK_GEMINI_MODELS: list[str] = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-4-neon",
+    "gemini-4-hydrogen",
+]
+
+
+def list_available_gemini_models() -> list[str]:
+    """Query the Gemini API for models supporting generateContent, with safe fallback."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return list(FALLBACK_GEMINI_MODELS)
+    try:
+        from google import genai
+
+        client = genai.Client(api_key=api_key)
+        found: list[str] = []
+        for m in client.models.list():
+            actions = getattr(m, "supported_actions", None) or []
+            name = str(getattr(m, "name", "") or "").removeprefix("models/")
+            if name and "generateContent" in actions and "gemini" in name:
+                found.append(name)
+        if found:
+            # Prefer gemini-3.5-flash-lite first if present.
+            if DEFAULT_GEMINI_MODEL in found:
+                found.remove(DEFAULT_GEMINI_MODEL)
+                found.insert(0, DEFAULT_GEMINI_MODEL)
+            return found
+    except Exception:  # noqa: BLE001
+        pass
+    return list(FALLBACK_GEMINI_MODELS)
 
 
 @dataclass(frozen=True, slots=True)

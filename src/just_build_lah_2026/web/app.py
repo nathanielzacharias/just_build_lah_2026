@@ -25,8 +25,8 @@ from just_build_lah_2026.data.hv_flavours import (
     synthesize_hv_flavour_suite,
 )
 from just_build_lah_2026.extraction.gemini_tuner import (
-    DEFAULT_GEMINI_MODEL,
     GeminiTuneResult,
+    list_available_gemini_models,
     tune_smooth_residual_with_gemini,
 )
 from just_build_lah_2026.extraction.multi_stage import (
@@ -628,9 +628,11 @@ def render_app() -> None:
     st.markdown("<div id='top-plot'></div>", unsafe_allow_html=True)
 
     uploaded_files, stages, max_iters, bounds = _render_sidebar_settings()
+    if "gemini_models" not in st.session_state:
+        st.session_state["gemini_models"] = list_available_gemini_models()
     gemini_model = st.sidebar.selectbox(
         "Gemini Smooth-Tune Model",
-        options=[DEFAULT_GEMINI_MODEL, "gemini-2.5-pro"],
+        options=st.session_state["gemini_models"],
     )
     ngspice_ready = _check_ngspice_available()
     has_fitted = st.session_state.get("multi_result") is not None
