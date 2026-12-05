@@ -395,3 +395,39 @@ def build_residual_figure(
         legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1.0},
     )
     return fig
+
+
+def build_convergence_figure(
+    steps: list[str],
+    rms_values: list[float],
+    *,
+    title: str = "Iterative Extraction Convergence History",
+) -> go.Figure:
+    """Build a Plotly line chart of RMS relative error across stages and iterations.
+
+    Args:
+        steps: Labels for each stage execution (e.g., ``"Iter 1: idvg_lin"``).
+        rms_values: RMS relative error (%) after each stage.
+        title: Plot title.
+
+    Returns:
+        Configured ``plotly.graph_objects.Figure``.
+    """
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=steps,
+            y=rms_values,
+            mode="lines+markers",
+            name="RMS Relative Error (%)",
+            line={"color": _FITTED_COLOR, "width": 2.5},
+            marker={"size": 8},
+        )
+    )
+    fig.update_layout(
+        title=title,
+        xaxis_title="Extraction Stage",
+        yaxis_title="RMS Relative Error (%)",
+        template="plotly_white",
+    )
+    return fig

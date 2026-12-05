@@ -18,7 +18,19 @@ from just_build_lah_2026.contracts import (
     ModelEvaluator,
     WaferDataset,
 )
+from just_build_lah_2026.extraction.multi_stage import (
+    OBJECTIVE_FORMULAS,
+    MultiStageExtractionResult,
+    ObjectiveName,
+    run_iterative_extraction,
+)
+from just_build_lah_2026.web.analytics import (
+    render_device_foms,
+    render_param_delta_table,
+    render_physics_reference,
+)
 from just_build_lah_2026.web.plots import (
+    build_convergence_figure,
     build_gm_vg_figure,
     build_idvd_figure,
     build_idvg_figure,
@@ -395,13 +407,34 @@ def _render_plot_tabs(
         )
 
 
+def _render_extraction_controls() -> tuple[list[str], int, ObjectiveName]:
+    """Render sidebar stage toggles, iteration cap (1..3), and objective selector."""
+    st.sidebar.subheader("Iterative Extraction Settings")
+    stages: list[str] = []
+    if st.sidebar.checkbox("Stage 1: IdVg-linear (VTH0/NFACTOR + Mobility/RDSW)", value=True):
+        stages.append("idvg_lin")
+    if st.sidebar.checkbox("Stage 2: gm-Vgs polish (UA/UB/RDSW/PRWG)", value=True):
+        stages.append("gm_vgs")
+    if st.sidebar.checkbox("Stage 3: Id-Vd saturation (VSAT/PCLM/ETA0)", value=True):
+        stages.append("idvd")
+    max_iters = int(st.sidebar.slider("Max Iterations (n)", min_value=1, max_value=3, value=2))
+
+    obj_keys: list[ObjectiveName] = ["floored_relative", "log10_decade", "hybrid_log_gm"]
+    objective = st.sidebar.selectbox(
+        "Fitting Objective Equation",
+        options=obj_keys,
+        format_func=lambda k: OBJECTIVE_FORMULAS[k][0],
+    )
+    return stages, max_iters, objective
+
+
 def render_app() -> None:
     """Render the 5V EDFET BSIM-BULK 107.2+ parameter extraction dashboard."""
     st.set_page_config(page_title="5V EDFET BSIM-BULK 107.2+ Extractor", layout="wide")
     st.title("5V EDFET BSIM-BULK 107.2+ Parameter Extraction")
     st.caption(
-        "Multi-die ProPlus `.dat` wafer median -> 2-step IdVg-linear TRF extraction -> "
-        "SPICE `.model` / `.lib` export."
+        "Multi-die ProPlus `.dat` wafer median -> Iterative multi-stage TRF extraction (n<=3) -> "
+        "SPICE `.model` / `.lib` export. Click any Plotly legend item to toggle traces."
     )
 
     st.sidebar.header("Data & Backend Controls")
@@ -426,6 +459,7 @@ def render_app() -> None:
 
     use_ngspice = backend_choice == "OpenVAF + ngspice (OSDI)" and ngspice_ready
     evaluator, backend_label = _get_backend_evaluator(use_ngspice)
+    stages, max_iters, objective = _render_extraction_controls()
     bounds = _render_bounds_editor()
 
     idvd_ds: WaferDataset | None = None
@@ -437,20 +471,31 @@ def render_app() -> None:
         idvg_ds = parsed_ds
     else:
         idvg_ds, idvd_ds = _load_builtin_datasets()
-        st.info(f"Using built-in fallback dataset: {idvg_ds.source_description}")
+        st.info(f"Pre-loaded built-in dataset: {idvg_ds.source_description}")
+
+    obj_title, obj_latex = OBJECTIVE_FORMULAS[objective]
+    st.markdown(f"**Active Fitting Equation — {obj_title}:**")
+    st.latex(obj_latex)
+    render_physics_reference()
+    render_device_foms(idvg_ds.median_sweep)
 
     initial_card = _load_initial_modelcard()
-    run_clicked = st.sidebar.button("Run 2-Step IdVg-Linear Extraction", type="primary")
-    if run_clicked:
-        with st.spinner(f"Extracting BSIM-BULK parameters via {backend_label}..."):
-            st.session_state["extraction_result"] = _run_extraction(
+    run_clicked = st.sidebar.button("Run Iterative Extraction", type="primary")
+    if run_clicked and stages:
+        with st.spinner(f"Running {max_iters}-iter extraction via {backend_label}..."):
+            st.session_state["multi_result"] = run_iterative_extraction(
                 idvg_ds.median_sweep,
                 initial_card,
                 evaluator,
-                bounds,
+                idvd_sweep=idvd_ds.median_sweep if idvd_ds is not None else None,
+                stages=stages,
+                max_iterations=max_iters,
+                objective=objective,
+                bounds=bounds,
             )
 
-    result: ExtractionResult | None = st.session_state.get("extraction_result")
+    multi_res: MultiStageExtractionResult | None = st.session_state.get("multi_result")
+    result: ExtractionResult | None = multi_res.final_result if multi_res is not None else None
     fitted_card = result.modelcard if result is not None else None
 
     init_idvg = evaluator(initial_card, idvg_ds.median_sweep)
@@ -470,6 +515,13 @@ def render_app() -> None:
         st.caption(f"Backend: {backend_label} | {result.message}")
 
     _render_plot_tabs(idvg_ds, idvd_ds, init_idvg, fit_idvg, init_idvd, fit_idvd)
+
+    if multi_res is not None and fitted_card is not None:
+        if multi_res.history:
+            labels = [f"Iter {h.iteration}: {h.stage}" for h in multi_res.history]
+            rms_vals = [h.rms_rel_error_pct for h in multi_res.history]
+            st.plotly_chart(build_convergence_figure(labels, rms_vals), use_container_width=True)
+        render_param_delta_table(initial_card, fitted_card, bounds)
 
     active_card = fitted_card or initial_card
     st.subheader("BSIM-BULK 107.2+ Modelcard Export")
