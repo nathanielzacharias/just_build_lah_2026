@@ -152,6 +152,7 @@ def build_idvg_figure(
         yaxis_title="|Ids| (A)" if log_scale else "Ids (A)",
         yaxis_type="log" if log_scale else "linear",
         template="plotly_white",
+        font={"family": "IBM Plex Sans, sans-serif"},
         legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1.0},
     )
     return fig
@@ -214,6 +215,7 @@ def build_gm_vg_figure(
         xaxis_title="Vgs (V)",
         yaxis_title="gm (S)",
         template="plotly_white",
+        font={"family": "IBM Plex Sans, sans-serif"},
         legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1.0},
     )
     return fig
@@ -335,6 +337,7 @@ def build_idvd_figure(
         xaxis_title="Vds (V)",
         yaxis_title="Ids (A)",
         template="plotly_white",
+        font={"family": "IBM Plex Sans, sans-serif"},
         legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1.0},
     )
     return fig
@@ -392,6 +395,7 @@ def build_residual_figure(
         xaxis_title=x_label,
         yaxis_title="Residual Error (%)",
         template="plotly_white",
+        font={"family": "IBM Plex Sans, sans-serif"},
         legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1.0},
     )
     return fig
@@ -429,5 +433,6 @@ def build_convergence_figure(
         xaxis_title="Extraction Stage",
         yaxis_title="RMS Relative Error (%)",
         template="plotly_white",
+        font={"family": "IBM Plex Sans, sans-serif"},
     )
     return fig

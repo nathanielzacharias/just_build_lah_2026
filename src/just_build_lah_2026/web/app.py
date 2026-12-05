@@ -31,9 +31,10 @@ from just_build_lah_2026.extraction.multi_stage import (
     run_iterative_extraction,
 )
 from just_build_lah_2026.web.analytics import (
-    render_device_foms,
+    inject_global_theme_css,
+    render_equations_pane,
+    render_fom_and_status_card,
     render_param_delta_table,
-    render_physics_reference,
 )
 from just_build_lah_2026.web.plots import (
     build_convergence_figure,
@@ -445,8 +446,11 @@ def _inject_fit_hotkey() -> None:
 
 
 def _render_sidebar_settings() -> tuple[list[Any], list[str], int, dict[str, tuple[float, float]]]:
-    """Render lean sidebar: ProPlus .dat upload, stage toggles, iteration cap, and bounds."""
-    st.sidebar.header("Data & Extraction Config")
+    """Render lean sidebar: compact title, ProPlus upload, stage toggles, iterations, bounds."""
+    st.sidebar.markdown(
+        "<div class='sidebar-title'>MOSFET Parameter Extraction</div>",
+        unsafe_allow_html=True,
+    )
     uploaded_files = st.sidebar.file_uploader(
         "Upload ProPlus .dat file(s)",
         type=["dat", "txt", "csv"],
@@ -465,11 +469,34 @@ def _render_sidebar_settings() -> tuple[list[Any], list[str], int, dict[str, tup
     return list(uploaded_files or []), stages, max_iters, bounds
 
 
+def _render_sidebar_downloads(active_card: BsimBulkModelCard) -> str:
+    """Render .lib and .model download buttons at the bottom of the left sidebar."""
+    spice_text = active_card.to_spice_modelcard()
+    st.sidebar.divider()
+    st.sidebar.caption("Export BSIM-BULK 107.2+ Modelcard")
+    c_lib, c_mod = st.sidebar.columns(2)
+    c_lib.download_button(
+        label=".lib",
+        data=spice_text,
+        file_name=f"{active_card.model_name}.lib",
+        mime="text/plain",
+        use_container_width=True,
+    )
+    c_mod.download_button(
+        label=".model",
+        data=spice_text,
+        file_name=f"{active_card.model_name}.model",
+        mime="text/plain",
+        use_container_width=True,
+    )
+    return spice_text
+
+
 def _render_top_bar(
     ngspice_ready: bool,
-) -> tuple[str, bool, ObjectiveName, bool]:
-    """Render top control bar: HV device flavour, backend, objective, and Run Fitting button."""
-    c_dev, c_eng, c_obj, c_btn = st.columns([2.2, 1.6, 2.2, 1.4])
+) -> tuple[str, bool, ObjectiveName, bool, bool]:
+    """Render top bar: HV flavour, backend, objective, equations toggle, and Run Fitting button."""
+    c_dev, c_eng, c_obj, c_eq, c_btn = st.columns([2.2, 1.5, 2.0, 0.9, 1.4])
     flavour_keys = list(HV_FLAVOURS.keys())
     flavour_key = c_dev.selectbox(
         "Power PDK HV Flavour",
@@ -485,10 +512,12 @@ def _render_top_bar(
     )
     obj_keys: list[ObjectiveName] = ["floored_relative", "log10_decade", "hybrid_log_gm"]
     objective = c_obj.selectbox(
-        "Fitting Objective Equation",
+        "Fitting Objective",
         options=obj_keys,
         format_func=lambda k: OBJECTIVE_FORMULAS[k][0],
     )
+    c_eq.markdown("<div style='height: 30px;'></div>", unsafe_allow_html=True)
+    show_eq = c_eq.toggle("Equations", value=True)
     c_btn.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
     run_clicked = c_btn.button(
         "Run Fitting [Shift+Enter]",
@@ -496,22 +525,19 @@ def _render_top_bar(
         use_container_width=True,
     )
     use_ngspice = backend_choice == "OpenVAF + ngspice (OSDI)" and ngspice_ready
-    return flavour_key, use_ngspice, objective, run_clicked
+    return flavour_key, use_ngspice, objective, show_eq, run_clicked
 
 
 def render_app() -> None:
-    """Render the HV MOSFET BSIM-BULK 107.2+ parameter extraction dashboard."""
-    st.set_page_config(page_title="HV MOSFET BSIM-BULK 107.2+ Extractor", layout="wide")
-    st.title("HV MOSFET BSIM-BULK 107.2+ Parameter Extraction")
-    st.caption(
-        "Power PDK HV flavours (5V–16V) & ProPlus `.dat` -> Iterative multi-stage TRF (n<=3) -> "
-        "SPICE `.model` / `.lib`. Click legend items to toggle traces; press Shift+Enter to fit."
-    )
+    """Render the plot-first HV MOSFET BSIM-BULK 107.2+ parameter extraction dashboard."""
+    st.set_page_config(page_title="MOSFET Parameter Extraction", layout="wide")
+    inject_global_theme_css()
     _inject_fit_hotkey()
+    st.markdown("<div id='top-plot'></div>", unsafe_allow_html=True)
 
     uploaded_files, stages, max_iters, bounds = _render_sidebar_settings()
     ngspice_ready = _check_ngspice_available()
-    flavour_key, use_ngspice, objective, run_clicked = _render_top_bar(ngspice_ready)
+    flavour_key, use_ngspice, objective, show_eq, run_clicked = _render_top_bar(ngspice_ready)
     evaluator, backend_label = _get_backend_evaluator(use_ngspice)
 
     if st.session_state.get("active_flavour") != flavour_key:
@@ -529,13 +555,6 @@ def render_app() -> None:
     else:
         idvg_ds, idvd_ds = synthesize_hv_flavour_suite(flavour_key)
         initial_card = get_flavour_initial_card(flavour_key)
-        st.info(f"Pre-loaded dataset: {idvg_ds.source_description}")
-
-    obj_title, obj_latex = OBJECTIVE_FORMULAS[objective]
-    st.markdown(f"**Active Fitting Equation — {obj_title}:**")
-    st.latex(obj_latex)
-    render_physics_reference()
-    render_device_foms(idvg_ds.median_sweep)
 
     if run_clicked and stages:
         with st.spinner(f"Running {max_iters}-iter extraction via {backend_label}..."):
@@ -549,10 +568,13 @@ def render_app() -> None:
                 objective=objective,
                 bounds=bounds,
             )
+            st.session_state["fit_flash_id"] = int(st.session_state.get("fit_flash_id", 0)) + 1
 
     multi_res: MultiStageExtractionResult | None = st.session_state.get("multi_result")
     result: ExtractionResult | None = multi_res.final_result if multi_res is not None else None
     fitted_card = result.modelcard if result is not None else None
+    active_card = fitted_card or initial_card
+    spice_text = _render_sidebar_downloads(active_card)
 
     init_idvg = evaluator(initial_card, idvg_ds.median_sweep)
     fit_idvg = evaluator(fitted_card, idvg_ds.median_sweep) if fitted_card is not None else None
@@ -563,15 +585,25 @@ def render_app() -> None:
         else None
     )
 
-    if result is not None:
-        m1, m2, m3 = st.columns(3)
-        m1.metric("RMS Relative Error", f"{result.rms_rel_error_pct:.2f}%")
-        m2.metric("Evaluations", str(result.n_evaluations))
-        m3.metric("Status", "Converged" if result.converged else "Not converged")
-        st.caption(f"Backend: {backend_label} | {result.message}")
+    if show_eq:
+        col_plot, col_eq = st.columns([0.72, 0.28], gap="medium")
+        with col_plot:
+            _render_plot_tabs(idvg_ds, idvd_ds, init_idvg, fit_idvg, init_idvd, fit_idvd)
+        with col_eq:
+            render_equations_pane(objective)
+    else:
+        _render_plot_tabs(idvg_ds, idvd_ds, init_idvg, fit_idvg, init_idvd, fit_idvd)
 
-    _render_plot_tabs(idvg_ds, idvd_ds, init_idvg, fit_idvg, init_idvd, fit_idvd)
+    flash_id = int(st.session_state.get("fit_flash_id", 0))
+    render_fom_and_status_card(idvg_ds.median_sweep, result, flash_id=flash_id)
+    st.markdown(
+        "<div class='jump-row'><a class='jump-btn' href='#details-section'>"
+        "↓ Details, History &amp; Modelcard</a></div>",
+        unsafe_allow_html=True,
+    )
 
+    st.divider()
+    st.markdown("<div id='details-section'></div>", unsafe_allow_html=True)
     if multi_res is not None and fitted_card is not None:
         if multi_res.history:
             labels = [f"Iter {h.iteration}: {h.stage}" for h in multi_res.history]
@@ -579,22 +611,11 @@ def render_app() -> None:
             st.plotly_chart(build_convergence_figure(labels, rms_vals), use_container_width=True)
         render_param_delta_table(initial_card, fitted_card, bounds)
 
-    active_card = fitted_card or initial_card
-    st.subheader("BSIM-BULK 107.2+ Modelcard Export")
-    spice_text = active_card.to_spice_modelcard()
+    st.subheader("BSIM-BULK 107.2+ Modelcard Viewer")
     st.code(spice_text, language="spice")
-    c_lib, c_mod = st.columns(2)
-    c_lib.download_button(
-        label="Download .lib",
-        data=spice_text,
-        file_name=f"{active_card.model_name}.lib",
-        mime="text/plain",
-    )
-    c_mod.download_button(
-        label="Download .model",
-        data=spice_text,
-        file_name=f"{active_card.model_name}.model",
-        mime="text/plain",
+    st.markdown(
+        "<div class='jump-row'><a class='jump-btn' href='#top-plot'>↑ Back to Plot</a></div>",
+        unsafe_allow_html=True,
     )
 
 
