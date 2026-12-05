@@ -17,7 +17,7 @@ from just_build_lah_2026.contracts import (
     ModelEvaluator,
 )
 
-DEFAULT_GEMINI_MODEL = "gemini-4-neon-medium"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,8 +119,7 @@ def _build_tuning_prompt(
         "has NO kinks or C1 discontinuities (its derivative d(err%)/dVgs must be smooth and "
         "differentiable over the entire Vgs domain). Stay strictly within param_bounds. "
         'Return ONLY valid JSON with keys: "params" (dict of float) '
-        'and "rationale" (1-2 sentences).\n'
-        + json.dumps(payload)
+        'and "rationale" (1-2 sentences).\n' + json.dumps(payload)
     )
 
 

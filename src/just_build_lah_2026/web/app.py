@@ -630,7 +630,7 @@ def render_app() -> None:
     uploaded_files, stages, max_iters, bounds = _render_sidebar_settings()
     gemini_model = st.sidebar.selectbox(
         "Gemini Smooth-Tune Model",
-        options=[DEFAULT_GEMINI_MODEL, "gemini-2.5-pro", "gemini-2.5-flash"],
+        options=[DEFAULT_GEMINI_MODEL, "gemini-2.5-pro"],
     )
     ngspice_ready = _check_ngspice_available()
     has_fitted = st.session_state.get("multi_result") is not None
